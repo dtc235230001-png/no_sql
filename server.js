@@ -423,23 +423,28 @@ const INITIAL_POSTS = [
   }
 ];
 
-// Hàm đồng bộ nạp bài viết chuẩn vào MongoDB
-async function seedPostsData() {
+// Hàm nạp bài viết mặc định vào MongoDB (chỉ chèn nếu chưa tồn tại, không xóa/ghi đè bài Admin thêm)
+async function seedPostsData(options = {}) {
+  const PostModel = options.PostModel || Post;
   try {
-    const validIds = INITIAL_POSTS.map(p => p.id);
+    let insertedCount = 0;
     for (const post of INITIAL_POSTS) {
-      await Post.findOneAndUpdate(
-        { id: post.id },
-        { $set: post },
-        { upsert: true, new: true, setDefaultsOnInsert: true }
-      );
+      const existing = await PostModel.findOne({ id: post.id }).lean();
+      if (!existing) {
+        await PostModel.findOneAndUpdate(
+          { id: post.id },
+          { $setOnInsert: post },
+          { upsert: true, new: true, setDefaultsOnInsert: true }
+        );
+        insertedCount += 1;
+      }
     }
-    // Dọn dẹp bài cũ nếu có ID thừa không thuộc danh sách
-    await Post.deleteMany({ id: { $nin: validIds } });
-    const count = await Post.countDocuments();
-    console.log(`✓ [MongoDB] Đã đồng bộ ${INITIAL_POSTS.length} bài viết chuẩn vào Database "ictu_analytics_db" (Tổng hiện có: ${count} bài).`);
+    const count = await PostModel.countDocuments();
+    console.log(`✓ [MongoDB] Kiểm tra seed bài viết mặc định hoàn tất (Thêm mới: ${insertedCount}, Tổng hiện có: ${count} bài).`);
+    return { insertedCount, totalCount: count };
   } catch (err) {
     console.error('✗ [MongoDB] Lỗi khi nạp dữ liệu bài viết:', err.message);
+    return { insertedCount: 0, totalCount: null, error: err.message };
   }
 }
 
@@ -1472,6 +1477,8 @@ module.exports = {
   app,
   Post,
   DailyStat,
+  INITIAL_POSTS,
+  seedPostsData,
   redisClient,
   redisProxy,
   isRedisAvailable,
