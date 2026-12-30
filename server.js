@@ -541,11 +541,6 @@ const redisProxy = {
     else bitSet.delete(offset);
     return 1;
   },
-  async getBit(key, offset) {
-    if (isRedisConnected) return await redisClient.getBit(key, offset);
-    const bitSet = fallbackMemory.bitmaps.get(key);
-    return (bitSet && bitSet.has(offset)) ? 1 : 0;
-  },
   async bitCount(key) {
     if (isRedisConnected) return await redisClient.bitCount(key);
     const bitSet = fallbackMemory.bitmaps.get(key);
@@ -1038,43 +1033,6 @@ app.get('/api/stats/bitmap-advanced', async (req, res) => {
   } catch (error) {
     console.error('Lỗi khi phân tích Bitmap chuyên sâu:', error);
     res.status(500).json({ success: false, message: 'Lỗi server khi phân tích Bitmaps' });
-  }
-});
-
-/**
- * POST /api/stats/bitmap-check-user: Tra cứu trạng thái đọc báo của User ID cụ thể qua GETBIT
- */
-app.post('/api/stats/bitmap-check-user', async (req, res) => {
-  try {
-    const { userId, date } = req.body;
-    const parsedUserId = parseInt(userId, 10);
-    if (isNaN(parsedUserId) || parsedUserId < 0) {
-      return res.status(400).json({ success: false, message: 'User ID không hợp lệ (phải là số nguyên không âm)' });
-    }
-
-    const targetDate = date || getTodayDateStr();
-    const key = `stats:uv:bitmap:${targetDate}`;
-
-    // Lệnh GETBIT đọc đúng 1 bit tại vị trí offset
-    const bitValue = await redisProxy.getBit(key, parsedUserId);
-    const byteIndex = Math.floor(parsedUserId / 8);
-    const bitOffsetInByte = parsedUserId % 8;
-
-    res.json({
-      success: true,
-      userId: parsedUserId,
-      date: targetDate,
-      bitValue,
-      hasViewed: bitValue === 1,
-      byteIndex,
-      bitOffsetInByte,
-      message: bitValue === 1
-        ? `Người dùng ID ${parsedUserId} ĐÃ đọc báo trong ngày ${targetDate} (Bit = 1 tại Byte #${byteIndex}, Bit #${bitOffsetInByte})`
-        : `Người dùng ID ${parsedUserId} CHƯA đọc bài viết nào trong ngày ${targetDate} (Bit = 0 tại Byte #${byteIndex}, Bit #${bitOffsetInByte})`
-    });
-  } catch (error) {
-    console.error('Lỗi khi tra cứu bit người dùng:', error);
-    res.status(500).json({ success: false, message: 'Lỗi server khi tra cứu bit người dùng' });
   }
 });
 
