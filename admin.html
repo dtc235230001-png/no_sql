@@ -171,6 +171,159 @@
 
     </section>
 
+    <!-- ================= HÀNG 1.5 - LỌC THỐNG KÊ THEO NGÀY CỤ THỂ ================= -->
+    <section id="dailyFilterSection" class="bg-white border border-[#E2E8F0] rounded-xl p-5 shadow-xs space-y-4">
+      <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-[#E2E8F0]">
+        <div>
+          <div class="flex items-center space-x-2">
+            <i class="fa-regular fa-calendar-days text-[#0f766e] text-sm"></i>
+            <h2 class="text-sm font-bold text-slate-900 font-display">
+              Lọc thống kê theo ngày
+            </h2>
+          </div>
+          <p class="text-xs text-slate-500 mt-0.5">
+            Tra cứu số liệu thống kê chính xác của từng ngày cụ thể theo múi giờ <span class="font-medium text-slate-700">Asia/Ho_Chi_Minh</span> (không ảnh hưởng số liệu real-time)
+          </p>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2 text-xs">
+          <input
+            type="date"
+            id="filterDateInput"
+            aria-label="Chọn ngày cần xem thống kê"
+            class="bg-slate-50 border border-slate-300 text-slate-800 text-xs rounded-lg px-3 py-1.5 focus:outline-none focus:border-[#0f766e] font-medium"
+          >
+          <button
+            type="button"
+            id="btnFilterByDate"
+            onclick="loadDateFilterStats()"
+            class="px-3.5 py-1.5 bg-[#0f766e] hover:bg-teal-800 text-white font-semibold rounded-lg transition flex items-center space-x-1.5 shadow-xs cursor-pointer"
+          >
+            <i class="fa-solid fa-magnifying-glass text-[11px]"></i>
+            <span>Xem thống kê</span>
+          </button>
+          <button
+            type="button"
+            id="btnFilterToday"
+            onclick="selectQuickFilterDate('today')"
+            class="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 font-medium rounded-lg transition cursor-pointer"
+          >
+            Hôm nay
+          </button>
+          <button
+            type="button"
+            id="btnFilterYesterday"
+            onclick="selectQuickFilterDate('yesterday')"
+            class="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 font-medium rounded-lg transition cursor-pointer"
+          >
+            Hôm qua
+          </button>
+        </div>
+      </div>
+
+      <!-- Trạng thái đang tải -->
+      <div id="dateFilterLoading" class="hidden py-6 text-center text-xs text-slate-500">
+        <i class="fa-solid fa-spinner fa-spin mr-1.5 text-[#0f766e]"></i>
+        <span id="dateFilterLoadingText">Đang tải dữ liệu thống kê...</span>
+      </div>
+
+      <!-- Trạng thái lỗi API -->
+      <div id="dateFilterError" class="hidden p-4 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 flex items-start space-x-2.5">
+        <i class="fa-solid fa-circle-exclamation mt-0.5 text-red-600"></i>
+        <div>
+          <div class="font-semibold">Không thể tải dữ liệu thống kê theo ngày</div>
+          <div id="dateFilterErrorText" class="mt-0.5 text-red-600"></div>
+        </div>
+      </div>
+
+      <!-- Trạng thái chưa có dữ liệu -->
+      <div id="dateFilterEmpty" class="hidden p-4 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-800 flex items-start space-x-2.5">
+        <i class="fa-solid fa-circle-info mt-0.5 text-amber-600"></i>
+        <div>
+          <div class="font-semibold" id="dateFilterEmptyTitle">Chưa có dữ liệu thống kê cho ngày đã chọn</div>
+          <div id="dateFilterEmptyText" class="mt-0.5 text-amber-700"></div>
+        </div>
+      </div>
+
+      <!-- Kết quả thống kê theo ngày -->
+      <div id="dateFilterResult" class="hidden space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div class="flex items-center space-x-2">
+            <span class="font-semibold text-slate-800" id="filterResultDateLabel">Ngày --/--/----</span>
+            <span id="filterSourceBadge" class="px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 text-slate-700 border border-slate-200"></span>
+          </div>
+          <span id="filterSyncedAtText" class="text-[11px] text-slate-500"></span>
+        </div>
+
+        <!-- 3 KPI của ngày được chọn -->
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div class="bg-slate-50 border border-slate-200 rounded-lg p-3.5">
+            <div class="text-xs font-medium text-slate-500">Tổng lượt xem (PV) trong ngày</div>
+            <div class="text-2xl font-extrabold font-display text-slate-900 mt-1" id="filterKpiPv">0</div>
+          </div>
+          <div class="bg-slate-50 border border-slate-200 rounded-lg p-3.5">
+            <div class="text-xs font-medium text-slate-500">Người dùng duy nhất (UV - Bitmaps)</div>
+            <div class="text-2xl font-extrabold font-display text-blue-700 mt-1" id="filterKpiUvBitmap">0</div>
+          </div>
+          <div class="bg-slate-50 border border-slate-200 rounded-lg p-3.5">
+            <div class="text-xs font-medium text-slate-500">Ước lượng độc giả (UV - HLL)</div>
+            <div class="text-2xl font-extrabold font-display text-purple-700 mt-1" id="filterKpiUvHll">0</div>
+          </div>
+        </div>
+
+        <!-- 2 bảng chi tiết trong ngày: Trending & Lượt xem theo từng bài viết -->
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <!-- Bảng Trending trong ngày -->
+          <div class="border border-slate-200 rounded-lg p-4 space-y-2.5">
+            <div class="flex items-center justify-between border-b border-slate-100 pb-2">
+              <h3 class="text-xs font-bold text-slate-900 uppercase tracking-wide">
+                Bài viết Trending trong ngày
+              </h3>
+              <span class="text-[11px] text-slate-500" id="filterTrendingCount">0 bài viết</span>
+            </div>
+            <div id="filterTrendingNotice" class="hidden text-xs text-slate-500 py-3"></div>
+            <div id="filterTrendingTableWrap" class="overflow-x-auto">
+              <table class="w-full text-xs text-left">
+                <thead class="text-slate-400 font-semibold border-b border-slate-100">
+                  <tr>
+                    <th class="py-2 px-2 w-12">Hạng</th>
+                    <th class="py-2 px-2">Tên bài viết</th>
+                    <th class="py-2 px-2 text-right w-24">Điểm</th>
+                  </tr>
+                </thead>
+                <tbody id="filterTrendingBody" class="divide-y divide-slate-100 text-slate-700"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Bảng Lượt xem theo từng bài viết trong ngày -->
+          <div class="border border-slate-200 rounded-lg p-4 space-y-2.5">
+            <div class="flex items-center justify-between border-b border-slate-100 pb-2">
+              <h3 class="text-xs font-bold text-slate-900 uppercase tracking-wide">
+                Lượt xem theo bài viết trong ngày
+              </h3>
+              <span class="text-[11px] text-slate-500" id="filterPostViewsCount">0 bài viết</span>
+            </div>
+            <div id="filterPostViewsNotice" class="hidden text-xs text-slate-500 py-3"></div>
+            <div id="filterPostViewsTableWrap" class="overflow-x-auto">
+              <table class="w-full text-xs text-left">
+                <thead class="text-slate-400 font-semibold border-b border-slate-100">
+                  <tr>
+                    <th class="py-2 px-2">Tên bài viết</th>
+                    <th class="py-2 px-2 text-right w-28">Lượt xem ngày</th>
+                  </tr>
+                </thead>
+                <tbody id="filterPostViewsBody" class="divide-y divide-slate-100 text-slate-700"></tbody>
+              </table>
+            </div>
+            <p class="text-[11px] text-slate-400 pt-1">
+              Số liệu bài viết theo ngày được trích xuất từ bản ghi ngày (<code>top_trending</code> / <code>posts:trending:&lt;ngày&gt;</code>), không dùng tổng PV tích lũy toàn thời gian.
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- ================= HÀNG 2 - BIỂU ĐỒ TƯƠNG QUAN (FULL WIDTH) ================= -->
     <section class="bg-white border border-[#E2E8F0] rounded-xl p-5 shadow-xs space-y-4">
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -195,13 +348,16 @@
           </div>
 
           <!-- Dropdown chọn thời gian -->
-          <select class="bg-slate-50 border border-slate-200 text-slate-700 text-xs rounded-md px-2.5 py-1 focus:outline-none focus:border-slate-400 font-medium">
-            <option>7 Ngày qua</option>
-            <option>14 Ngày qua</option>
-            <option>30 Ngày qua</option>
+          <select id="chartRangeSelect" onchange="handleChartRangeChange(this.value)" aria-label="Chọn khoảng thời gian biểu đồ" class="bg-slate-50 border border-slate-200 text-slate-700 text-xs rounded-md px-2.5 py-1 focus:outline-none focus:border-slate-400 font-medium cursor-pointer">
+            <option value="7">7 Ngày qua</option>
+            <option value="14">14 Ngày qua</option>
+            <option value="30">30 Ngày qua</option>
           </select>
         </div>
       </div>
+
+      <!-- Trạng thái khoảng thời gian biểu đồ -->
+      <div id="chartRangeStatus" class="hidden text-xs px-3 py-2 rounded-lg border"></div>
 
       <!-- Area Chart Canvas -->
       <div class="h-64 sm:h-72 w-full relative">
@@ -460,7 +616,9 @@
 
   <!-- ================= JAVASCRIPT ================= -->
   <script>
-    const API_BASE_URL = 'https://no-sql-9xnv.onrender.com';
+    const API_BASE_URL = ((window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') && window.location.port === '3000')
+      ? ''
+      : 'https://no-sql-9xnv.onrender.com';
     let chartInstance = null;
     let allPostsData = [];
 
@@ -553,30 +711,117 @@
       });
     }
 
+    let currentChartDays = 7;
+    let chartRequestSeq = 0;
+    window.latestChartHistoryData = null;
+
+    function setChartRangeStatus(type, message) {
+      const el = document.getElementById('chartRangeStatus');
+      if (!el) return;
+      if (type === 'hidden') {
+        el.className = 'hidden text-xs px-3 py-2 rounded-lg border';
+        el.innerHTML = '';
+        return;
+      }
+      const styles = {
+        loading: 'text-xs px-3 py-2 rounded-lg border bg-slate-50 border-slate-200 text-slate-600 flex items-center space-x-2',
+        error: 'text-xs px-3 py-2 rounded-lg border bg-red-50 border-red-200 text-red-700 flex items-center space-x-2',
+        empty: 'text-xs px-3 py-2 rounded-lg border bg-amber-50 border-amber-200 text-amber-800 flex items-center space-x-2',
+        info: 'text-xs px-3 py-2 rounded-lg border bg-slate-50 border-slate-200 text-slate-600 flex items-center space-x-2'
+      };
+      const icons = {
+        loading: '<i class="fa-solid fa-spinner fa-spin text-[#0f766e]"></i>',
+        error: '<i class="fa-solid fa-circle-exclamation text-red-600"></i>',
+        empty: '<i class="fa-solid fa-circle-info text-amber-600"></i>',
+        info: '<i class="fa-regular fa-calendar text-[#0f766e]"></i>'
+      };
+      el.className = styles[type] || styles.info;
+      el.innerHTML = `${icons[type] || ''}<span>${escapeHtml(message)}</span>`;
+    }
+
+    function handleChartRangeChange(daysValue) {
+      const days = Number(daysValue);
+      if (![7, 14, 30].includes(days)) {
+        setChartRangeStatus('error', 'Khoảng thời gian không hợp lệ (chỉ hỗ trợ 7, 14 hoặc 30 ngày).');
+        return;
+      }
+      currentChartDays = days;
+      return fetchChartHistory(days);
+    }
+
+    async function fetchChartHistory(days = currentChartDays) {
+      const validDays = Number(days);
+      if (![7, 14, 30].includes(validDays)) {
+        setChartRangeStatus('error', 'Khoảng thời gian không hợp lệ (chỉ hỗ trợ 7, 14 hoặc 30 ngày).');
+        return;
+      }
+
+      const seq = ++chartRequestSeq;
+      setChartRangeStatus('loading', `Đang tải dữ liệu biểu đồ ${validDays} ngày qua...`);
+
+      try {
+        const res = await fetch(`${API_BASE_URL}/api/stats/history?days=${encodeURIComponent(validDays)}`);
+        const json = await res.json();
+
+        if (seq !== chartRequestSeq) return;
+
+        if (!res.ok || !json.success || !Array.isArray(json.data)) {
+          throw new Error((json && json.message) || `Lỗi máy chủ (HTTP ${res.status})`);
+        }
+
+        window.latestChartHistoryData = json.data;
+        const curBitmap = parseInt(document.getElementById('kpiUvBitmap').innerText.replace(/\./g, '') || '0', 10);
+        const curHll = parseInt(document.getElementById('kpiUvHll').innerText.replace(/\./g, '') || '0', 10);
+        updateChartWithRealData(
+          window.latestChartHistoryData,
+          curBitmap,
+          curHll,
+          validDays,
+          json.startDate,
+          json.endDate
+        );
+      } catch (e) {
+        if (seq !== chartRequestSeq) return;
+        console.error('Lỗi fetch chart history:', e);
+        setChartRangeStatus('error', `Không thể tải dữ liệu biểu đồ ${validDays} ngày qua: ${e.message || 'Lỗi kết nối máy chủ'}`);
+      }
+    }
+
     // Cập nhật biểu đồ theo số liệu thực tế từ MongoDB History và Redis Realtime
-    function updateChartWithRealData(historyList, todayBitmap, todayHll) {
+    function updateChartWithRealData(historyList, todayBitmap, todayHll, daysCount = currentChartDays, startBound = null, endBound = null) {
       if (!chartInstance) return;
+
+      const totalDays = [7, 14, 30].includes(Number(daysCount)) ? Number(daysCount) : 7;
+      const today = endBound || getVietnamTodayStr();
+      const startDate = startBound || shiftDateStrVN(today, -(totalDays - 1));
+
+      const recordMap = new Map();
+      (historyList || []).forEach(row => {
+        if (row && typeof row.date === 'string' && row.date >= startDate && row.date <= today) {
+          recordMap.set(row.date, row);
+        }
+      });
 
       const labels = [];
       const bitmapData = [];
       const hllData = [];
+      let historyMatchedCount = 0;
 
-      const now = new Date();
-      for (let i = 6; i >= 0; i--) {
-        const d = new Date();
-        d.setDate(now.getDate() - i);
-        const yyyy = d.getFullYear();
-        const mm = String(d.getMonth() + 1).padStart(2, '0');
-        const dd = String(d.getDate()).padStart(2, '0');
-        const dateStr = `${yyyy}-${mm}-${dd}`;
+      for (let i = totalDays - 1; i >= 0; i--) {
+        const dateStr = shiftDateStrVN(today, -i);
+        const parts = dateStr.split('-');
+        const dd = parts[2];
+        const mm = parts[1];
         const label = i === 0 ? `${dd}/${mm} (Nay)` : `${dd}/${mm}`;
         labels.push(label);
+
+        const found = recordMap.get(dateStr);
+        if (found) historyMatchedCount++;
 
         if (i === 0) {
           bitmapData.push(todayBitmap || 0);
           hllData.push(todayHll || 0);
         } else {
-          const found = (historyList || []).find(row => row.date === dateStr);
           bitmapData.push(found ? Number(found.uv_exact_bitmap || 0) : 0);
           hllData.push(found ? Number(found.uv_approx_hll || 0) : 0);
         }
@@ -586,6 +831,13 @@
       chartInstance.data.datasets[0].data = bitmapData;
       chartInstance.data.datasets[1].data = hllData;
       chartInstance.update();
+
+      const hasAnyData = bitmapData.some(v => v > 0) || hllData.some(v => v > 0) || historyMatchedCount > 0;
+      if (!hasAnyData) {
+        setChartRangeStatus('empty', `Chưa có dữ liệu thống kê trong ${totalDays} ngày qua (${formatDateVN(startDate)} - ${formatDateVN(today)}).`);
+      } else {
+        setChartRangeStatus('info', `Đang hiển thị ${totalDays} ngày qua (${formatDateVN(startDate)} - ${formatDateVN(today)}) • ${historyMatchedCount} ngày có dữ liệu lịch sử MongoDB.`);
+      }
     }
 
     // 1. Fetch Realtime Stats
@@ -605,9 +857,9 @@
           document.getElementById('kpiUvHll').innerText = formatNumber(liveHll);
           document.getElementById('kpiTotalPv').innerText = formatNumber(livePv);
 
-          // Cập nhật biểu đồ với dữ liệu thực tế
-          if (window.latestHistoryData) {
-            updateChartWithRealData(window.latestHistoryData, liveBitmap, liveHll);
+          // Cập nhật điểm hôm nay trên biểu đồ theo khoảng thời gian đang chọn
+          if (window.latestChartHistoryData !== null) {
+            updateChartWithRealData(window.latestChartHistoryData, liveBitmap, liveHll, currentChartDays);
           }
 
           // Render bảng Trending theo chu kỳ hiện tại
@@ -720,6 +972,7 @@
           document.getElementById('kpiSyncTime').innerText = now;
           showToast('Đã đồng bộ sang MongoDB thành công!');
           fetchHistory();
+          fetchChartHistory(currentChartDays);
         } else {
           showToast('Lỗi khi đồng bộ');
         }
@@ -739,9 +992,6 @@
         if (json.success) {
           const tbody = document.getElementById('historyTableBody');
           window.latestHistoryData = json.data || [];
-          const curBitmap = parseInt(document.getElementById('kpiUvBitmap').innerText.replace(/\./g, '') || '0', 10);
-          const curHll = parseInt(document.getElementById('kpiUvHll').innerText.replace(/\./g, '') || '0', 10);
-          updateChartWithRealData(window.latestHistoryData, curBitmap, curHll);
 
           if (!json.data || json.data.length === 0) {
             tbody.innerHTML = `<tr><td colspan="6" class="text-center py-4 text-slate-400">Chưa có bản ghi lịch sử</td></tr>`;
@@ -917,10 +1167,230 @@
       fetchBitmapAdvanced();
     }
 
+    // ================= BỘ LỌC THỐNG KÊ THEO NGÀY CỤ THỂ (Asia/Ho_Chi_Minh) =================
+    function escapeHtml(text) {
+      return String(text || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function getVietnamTodayStr() {
+      const formatter = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Ho_Chi_Minh',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+      });
+      const parts = formatter.formatToParts(new Date());
+      const map = {};
+      for (const part of parts) {
+        if (part.type !== 'literal') map[part.type] = part.value;
+      }
+      return `${map.year}-${map.month}-${map.day}`;
+    }
+
+    function shiftDateStrVN(dateStr, deltaDays) {
+      const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr);
+      if (!match) return getVietnamTodayStr();
+      const utc = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]) + deltaDays));
+      const y = utc.getUTCFullYear();
+      const m = String(utc.getUTCMonth() + 1).padStart(2, '0');
+      const d = String(utc.getUTCDate()).padStart(2, '0');
+      return `${y}-${m}-${d}`;
+    }
+
+    function formatDateVN(dateStr) {
+      const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr || '');
+      if (!match) return dateStr || '';
+      return `${match[3]}/${match[2]}/${match[1]}`;
+    }
+
+    function updateQuickFilterButtons(selectedDate) {
+      const today = getVietnamTodayStr();
+      const yesterday = shiftDateStrVN(today, -1);
+      const btnToday = document.getElementById('btnFilterToday');
+      const btnYesterday = document.getElementById('btnFilterYesterday');
+
+      const activeClass = 'px-3 py-1.5 bg-teal-50 text-[#0f766e] border border-[#0f766e] font-semibold rounded-lg transition cursor-pointer';
+      const inactiveClass = 'px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 font-medium rounded-lg transition cursor-pointer';
+
+      btnToday.className = selectedDate === today ? activeClass : inactiveClass;
+      btnYesterday.className = selectedDate === yesterday ? activeClass : inactiveClass;
+    }
+
+    function setDateFilterViewState(state) {
+      document.getElementById('dateFilterLoading').classList.toggle('hidden', state !== 'loading');
+      document.getElementById('dateFilterError').classList.toggle('hidden', state !== 'error');
+      document.getElementById('dateFilterEmpty').classList.toggle('hidden', state !== 'empty');
+      document.getElementById('dateFilterResult').classList.toggle('hidden', state !== 'result');
+    }
+
+    function selectQuickFilterDate(type) {
+      const today = getVietnamTodayStr();
+      const targetDate = type === 'yesterday' ? shiftDateStrVN(today, -1) : today;
+      document.getElementById('filterDateInput').value = targetDate;
+      return loadDateFilterStats(targetDate);
+    }
+
+    async function loadDateFilterStats(explicitDate) {
+      const inp = document.getElementById('filterDateInput');
+      const targetDate = (explicitDate || inp.value || '').trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(targetDate)) {
+        setDateFilterViewState('error');
+        document.getElementById('dateFilterErrorText').innerText = 'Vui lòng chọn ngày hợp lệ trước khi xem thống kê.';
+        return;
+      }
+
+      inp.value = targetDate;
+      updateQuickFilterButtons(targetDate);
+
+      const btn = document.getElementById('btnFilterByDate');
+      btn.disabled = true;
+      document.getElementById('dateFilterLoadingText').innerText = `Đang tải dữ liệu thống kê ngày ${formatDateVN(targetDate)}...`;
+      setDateFilterViewState('loading');
+
+      try {
+        const res = await fetch(`${API_BASE_URL}/api/stats/history?date=${encodeURIComponent(targetDate)}`);
+        const json = await res.json();
+
+        if (!res.ok || !json.success) {
+          throw new Error((json && json.message) || `Lỗi máy chủ (HTTP ${res.status})`);
+        }
+
+        if (!json.hasData || !json.data) {
+          document.getElementById('dateFilterEmptyTitle').innerText = `Chưa có dữ liệu thống kê cho ngày ${formatDateVN(targetDate)}`;
+          document.getElementById('dateFilterEmptyText').innerText =
+            'Hệ thống chưa ghi nhận lượt truy cập trên Redis và chưa có bản ghi đồng bộ trong MongoDB (DailyStat) cho ngày này.';
+          setDateFilterViewState('empty');
+          return;
+        }
+
+        renderDateFilterResult(json);
+        setDateFilterViewState('result');
+      } catch (err) {
+        console.error('Lỗi khi lọc thống kê theo ngày:', err);
+        document.getElementById('dateFilterErrorText').innerText = err.message || 'Không thể kết nối tới máy chủ API.';
+        setDateFilterViewState('error');
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    function renderDateFilterResult(payload) {
+      const d = payload.data;
+      const vnDate = formatDateVN(payload.date || d.date);
+      document.getElementById('filterResultDateLabel').innerText = `Ngày ${vnDate}`;
+
+      const badge = document.getElementById('filterSourceBadge');
+      if (payload.source === 'mongodb') {
+        badge.className = 'px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200';
+        badge.innerText = 'Nguồn: MongoDB (DailyStat)';
+      } else if (payload.source === 'redis') {
+        badge.className = 'px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-blue-50 text-blue-700 border border-blue-200';
+        badge.innerText = payload.date === payload.today ? 'Nguồn: Redis (Real-time)' : 'Nguồn: Redis (Chưa đồng bộ MongoDB)';
+      } else {
+        badge.className = 'px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 text-slate-700 border border-slate-200';
+        badge.innerText = 'Nguồn: Hệ thống';
+      }
+
+      const syncedTextEl = document.getElementById('filterSyncedAtText');
+      if (d.synced_at) {
+        const syncedStr = new Date(d.synced_at).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' });
+        syncedTextEl.innerText = `Đã đồng bộ MongoDB lúc: ${syncedStr}`;
+      } else {
+        syncedTextEl.innerText = 'Chưa có bản ghi chốt cuối ngày trên MongoDB';
+      }
+
+      document.getElementById('filterKpiPv').innerText =
+        d.total_pv === null || d.total_pv === undefined ? 'Chưa lưu' : formatNumber(d.total_pv);
+      document.getElementById('filterKpiUvBitmap').innerText =
+        d.uv_exact_bitmap === null || d.uv_exact_bitmap === undefined ? 'Chưa lưu' : formatNumber(d.uv_exact_bitmap);
+      document.getElementById('filterKpiUvHll').innerText =
+        d.uv_approx_hll === null || d.uv_approx_hll === undefined ? 'Chưa lưu' : formatNumber(d.uv_approx_hll);
+
+      const trendingList = Array.isArray(d.top_trending) ? d.top_trending : [];
+      const postViewsList = Array.isArray(d.post_views_daily) ? d.post_views_daily : [];
+
+      // Render Trending trong ngày
+      const trendNotice = document.getElementById('filterTrendingNotice');
+      const trendWrap = document.getElementById('filterTrendingTableWrap');
+      const trendBody = document.getElementById('filterTrendingBody');
+      document.getElementById('filterTrendingCount').innerText = `${trendingList.length} bài viết`;
+
+      if (trendingList.length === 0) {
+        trendWrap.classList.add('hidden');
+        trendNotice.classList.remove('hidden');
+        trendNotice.innerText = Number(d.total_pv || 0) === 0
+          ? `Ngày ${vnDate} có 0 lượt xem, chưa có bài viết Trending.`
+          : `Chưa có dữ liệu danh sách Trending được lưu cho ngày ${vnDate}.`;
+      } else {
+        trendNotice.classList.add('hidden');
+        trendWrap.classList.remove('hidden');
+        const maxScore = Math.max(...trendingList.map(i => Number(i.score || 0)), 1);
+        trendBody.innerHTML = trendingList.map((item, idx) => {
+          const score = Number(item.score || 0);
+          const percent = score > 0 ? Math.min(100, Math.round((score / maxScore) * 100)) : 0;
+          return `
+            <tr class="hover:bg-slate-50 transition">
+              <td class="py-2 px-2 font-semibold text-slate-500">${idx + 1}</td>
+              <td class="py-2 px-2 font-medium text-slate-800">
+                <div class="line-clamp-1" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</div>
+              </td>
+              <td class="py-2 px-2 text-right">
+                <div class="font-bold text-slate-900">${formatNumber(score)}</div>
+                <div class="w-full bg-slate-100 rounded-full h-1 mt-1 overflow-hidden">
+                  <div class="bg-[#2563eb] h-1 rounded-full" style="width: ${percent}%"></div>
+                </div>
+              </td>
+            </tr>
+          `;
+        }).join('');
+      }
+
+      // Render Lượt xem theo từng bài viết trong ngày
+      const postNotice = document.getElementById('filterPostViewsNotice');
+      const postWrap = document.getElementById('filterPostViewsTableWrap');
+      const postBody = document.getElementById('filterPostViewsBody');
+      document.getElementById('filterPostViewsCount').innerText = `${postViewsList.length} bài viết`;
+
+      if (!d.per_post_supported || postViewsList.length === 0) {
+        postWrap.classList.add('hidden');
+        postNotice.classList.remove('hidden');
+        postNotice.innerText = Number(d.total_pv || 0) === 0
+          ? `Ngày ${vnDate} không phát sinh lượt xem theo bài viết.`
+          : `Dữ liệu hiện tại của ngày ${vnDate} không lưu chi tiết lượt xem theo từng bài viết.`;
+      } else {
+        postNotice.classList.add('hidden');
+        postWrap.classList.remove('hidden');
+        postBody.innerHTML = postViewsList.map(item => `
+          <tr class="hover:bg-slate-50 transition">
+            <td class="py-2 px-2 font-medium text-slate-800">
+              <div class="line-clamp-1" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</div>
+            </td>
+            <td class="py-2 px-2 text-right font-semibold text-slate-900 whitespace-nowrap">${formatNumber(item.score)}</td>
+          </tr>
+        `).join('');
+      }
+    }
+
     window.addEventListener('DOMContentLoaded', () => {
       initChart();
       fetchAllData();
+      fetchChartHistory(currentChartDays);
       setInterval(fetchAllData, 3000);
+
+      const filterInput = document.getElementById('filterDateInput');
+      if (filterInput) {
+        const todayVN = getVietnamTodayStr();
+        filterInput.value = todayVN;
+        filterInput.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') loadDateFilterStats();
+        });
+        loadDateFilterStats(todayVN);
+      }
     });
   </script>
 </body>

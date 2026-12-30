@@ -10,6 +10,10 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 const REDIS_URL = process.env.REDIS_URL || 'redis://127.0.0.1:6379';
 const MONGO_URI = process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/ictu_analytics_db';
+const VIETNAM_TIMEZONE = 'Asia/Ho_Chi_Minh';
+const CRON_SCHEDULE_EXPRESSION = '59 23 * * *';
+const MAX_SYNC_RETRIES = 3;
+const SYNC_RETRY_DELAY_MS = 2000;
 
 // ==========================================================
 // 1. CẤU HÌNH MIDDLEWARE & CORS
@@ -445,23 +449,13 @@ async function seedPostsData() {
 let isRedisConnected = false;
 let isMongoConnected = false;
 
-// Kết nối MongoDB qua Mongoose
-console.log(`[MongoDB] Đang kết nối tới: ${MONGO_URI}...`);
-mongoose.connect(MONGO_URI)
-  .then(async () => {
-    isMongoConnected = true;
-    console.log(`✓ [MongoDB] Kết nối THÀNH CÔNG tới Database: "ictu_analytics_db" (${MONGO_URI})`);
-    await seedPostsData();
-  })
-  .catch((err) => {
-    isMongoConnected = false;
-    console.error('✗ [MongoDB] KẾT NỐI THẤT BẠI:', err.message);
-  });
+function isRedisAvailable(client = redisClient) {
+  return Boolean(isRedisConnected && client && client.isReady);
+}
 
-mongoose.connection.on('disconnected', () => {
-  isMongoConnected = false;
-  console.warn('⚠️ [MongoDB] Mất kết nối tới cơ sở dữ liệu.');
-});
+function isMongoAvailable() {
+  return Boolean(isMongoConnected && mongoose.connection && mongoose.connection.readyState === 1);
+}
 
 // Khởi tạo Redis Client
 const redisClient = createClient({
@@ -482,16 +476,38 @@ redisClient.on('error', (err) => {
 
 redisClient.on('ready', () => {
   isRedisConnected = true;
-  console.log('✓ [Redis] Kết nối THÀNH CÔNG tại:', REDIS_URL);
+  console.log('✓ [Redis] Kết nối THÀNH CÔNG tới Redis Server.');
 });
 
-(async () => {
+mongoose.connection.on('connected', () => {
+  isMongoConnected = true;
+});
+
+mongoose.connection.on('disconnected', () => {
+  isMongoConnected = false;
+  console.warn('⚠️ [MongoDB] Mất kết nối tới cơ sở dữ liệu.');
+});
+
+async function connectDatabases() {
+  console.log('[MongoDB] Đang kết nối tới Database "ictu_analytics_db"...');
+  mongoose.connect(MONGO_URI)
+    .then(async () => {
+      isMongoConnected = true;
+      console.log('✓ [MongoDB] Kết nối THÀNH CÔNG tới Database: "ictu_analytics_db"');
+      await seedPostsData();
+    })
+    .catch((err) => {
+      isMongoConnected = false;
+      console.error('✗ [MongoDB] KẾT NỐI THẤT BẠI:', err.message);
+    });
+
   try {
     await redisClient.connect();
   } catch (err) {
-    console.log('⚠️ [Redis] Cổng 6379 chưa mở. Hệ thống tự kích hoạt Chế độ Mô phỏng In-Memory để demo trơn tru!');
+    isRedisConnected = false;
+    console.log('⚠️ [Redis] Không thể kết nối Redis Server. Hệ thống kích hoạt chế độ Fallback In-Memory cho các thao tác tạm thời!');
   }
-})();
+}
 
 // --- SMART FALLBACK MEMORY CHO REDIS ---
 const fallbackMemory = {
@@ -616,51 +632,93 @@ const redisProxy = {
   }
 };
 
-// Helper: Lấy ngày hiện tại YYYY-MM-DD
-function getTodayDateStr() {
-  const now = new Date();
-  const year = now.getFullYear();
-  const month = String(now.getMonth() + 1).padStart(2, '0');
-  const day = String(now.getDate()).padStart(2, '0');
+// Helper: Trích xuất năm/tháng/ngày theo múi giờ Việt Nam (Asia/Ho_Chi_Minh)
+function getVietnamDateParts(d = new Date()) {
+  const formatter = new Intl.DateTimeFormat('en-CA', {
+    timeZone: VIETNAM_TIMEZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  });
+  const parts = formatter.formatToParts(d);
+  const map = {};
+  for (const part of parts) {
+    if (part.type !== 'literal') {
+      map[part.type] = part.value;
+    }
+  }
+  return {
+    year: map.year,
+    month: map.month,
+    day: map.day
+  };
+}
+
+// Helper: Kiểm tra định dạng ngày YYYY-MM-DD hợp lệ theo lịch
+function isValidDateStr(dateStr) {
+  if (typeof dateStr !== 'string') return false;
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr.trim());
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const utc = new Date(Date.UTC(year, month - 1, day));
+  return (
+    utc.getUTCFullYear() === year &&
+    utc.getUTCMonth() === month - 1 &&
+    utc.getUTCDate() === day
+  );
+}
+
+// Helper: Cộng/trừ số ngày trên chuỗi YYYY-MM-DD thuần lịch (tránh lệch UTC/Local)
+function shiftDateStr(dateStr, deltaDays) {
+  const base = dateStr || getTodayDateStr();
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(base);
+  if (!match) {
+    throw new Error(`Định dạng ngày không hợp lệ (cần YYYY-MM-DD): ${base}`);
+  }
+  const utcDate = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]) + deltaDays));
+  const year = utcDate.getUTCFullYear();
+  const month = String(utcDate.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(utcDate.getUTCDate()).padStart(2, '0');
   return `${year}-${month}-${day}`;
 }
 
-// Helper: Lấy ngày hôm qua YYYY-MM-DD
-function getYesterdayDateStr(dateStr) {
-  const d = dateStr ? new Date(dateStr) : new Date();
-  d.setDate(d.getDate() - 1);
-  const year = d.getFullYear();
-  const month = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
+// Helper: Lấy ngày hiện tại YYYY-MM-DD theo múi giờ Việt Nam (Asia/Ho_Chi_Minh)
+function getTodayDateStr(d = new Date()) {
+  const { year, month, day } = getVietnamDateParts(d);
   return `${year}-${month}-${day}`;
+}
+
+// Helper: Lấy ngày hôm qua YYYY-MM-DD theo múi giờ Việt Nam
+function getYesterdayDateStr(dateStr) {
+  return shiftDateStr(dateStr || getTodayDateStr(), -1);
 }
 
 // Helper: Lấy danh sách 7 ngày gần nhất tính đến targetDate (YYYY-MM-DD)
 function getLast7DaysDateStrs(targetDateStr) {
-  const baseDate = targetDateStr ? new Date(targetDateStr) : new Date();
+  const base = targetDateStr || getTodayDateStr();
   const days = [];
   for (let i = 0; i < 7; i++) {
-    const d = new Date(baseDate);
-    d.setDate(d.getDate() - i);
-    const year = d.getFullYear();
-    const month = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    days.push(`${year}-${month}-${day}`);
+    days.push(shiftDateStr(base, -i));
   }
   return days;
 }
 
-// Helper: Lấy mã tuần hiện tại YYYY-Www
+// Helper: Lấy mã tuần hiện tại YYYY-Www theo ngày Việt Nam
 function getWeekStr(d = new Date()) {
-  const onejan = new Date(d.getFullYear(), 0, 1);
+  const { year, month, day } = getVietnamDateParts(d);
+  const vnUtcMidnight = new Date(Date.UTC(Number(year), Number(month) - 1, Number(day)));
+  const onejan = new Date(Date.UTC(Number(year), 0, 1));
   const millisecsInDay = 86400000;
-  const week = Math.ceil((((d - onejan) / millisecsInDay) + onejan.getDay() + 1) / 7);
-  return `${d.getFullYear()}-W${String(week).padStart(2, '0')}`;
+  const week = Math.ceil((((vnUtcMidnight - onejan) / millisecsInDay) + onejan.getUTCDay() + 1) / 7);
+  return `${year}-W${String(week).padStart(2, '0')}`;
 }
 
-// Helper: Lấy mã tháng hiện tại YYYY-MM
+// Helper: Lấy mã tháng hiện tại YYYY-MM theo ngày Việt Nam
 function getMonthStr(d = new Date()) {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+  const { year, month } = getVietnamDateParts(d);
+  return `${year}-${month}`;
 }
 
 // ==========================================================
@@ -672,24 +730,32 @@ app.get('/admin', (req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'admin.html'));
 });
 
-/**
- * GET /api/system-status: Kiểm tra trạng thái máy chủ và cơ sở dữ liệu
- */
-app.get('/api/system-status', (req, res) => {
-  res.json({
+function buildSystemStatus(deps = {}) {
+  const redisReady = typeof deps.isRedisReady === 'boolean' ? deps.isRedisReady : isRedisAvailable();
+  const mongoReady = typeof deps.isMongoReady === 'boolean' ? deps.isMongoReady : isMongoAvailable();
+
+  return {
     success: true,
+    timezone: VIETNAM_TIMEZONE,
+    currentDateVN: getTodayDateStr(),
     redis: {
-      connected: true,
-      mode: isRedisConnected ? 'Redis Server 7.2 (Port 6379)' : 'Redis Cache Engine (Active)',
-      latency: isRedisConnected ? '0.6 ms' : '0.2 ms',
-      url: REDIS_URL
+      connected: redisReady,
+      status: redisReady ? 'connected' : 'disconnected',
+      fallbackActive: !redisReady
     },
     mongodb: {
-      connected: isMongoConnected,
-      database: 'ictu_analytics_db',
-      uri: MONGO_URI
+      connected: mongoReady,
+      status: mongoReady ? 'connected' : 'disconnected',
+      database: 'ictu_analytics_db'
     }
-  });
+  };
+}
+
+/**
+ * GET /api/system-status: Kiểm tra trạng thái máy chủ và cơ sở dữ liệu (không lộ thông tin nhạy cảm)
+ */
+app.get('/api/system-status', (req, res) => {
+  res.json(buildSystemStatus());
 });
 
 /**
@@ -1007,93 +1073,157 @@ app.post('/api/stats/bitmap-check-user', async (req, res) => {
   }
 });
 
-/**
- * Đồng bộ dữ liệu thống kê từ Redis chốt vào MongoDB DailyStat (Upsert)
- */
-async function syncStatsToMongo(targetDate = getTodayDateStr()) {
-  try {
-    console.log(`[Cron/Sync] Đang bắt đầu đồng bộ dữ liệu ngày: ${targetDate} vào MongoDB...`);
-
-    const pvStr = await redisProxy.get(`stats:pv:daily:${targetDate}`);
-    const total_pv = pvStr ? parseInt(pvStr, 10) : 0;
-
-    // 1. Số liệu UV cơ bản từ Redis
-    const uv_exact_bitmap = await redisProxy.bitCount(`stats:uv:bitmap:${targetDate}`);
-    const uv_approx_hll = await redisProxy.pfCount(`stats:uv:hll:${targetDate}`);
-
-    // 2. Tính UV Hợp Tuần bằng BITOP OR
-    const last7Days = getLast7DaysDateStrs(targetDate);
-    const weekDestKey = `stats:uv:bitmap:week_sync:${targetDate}`;
-    const weekSrcKeys = last7Days.map(d => `stats:uv:bitmap:${d}`);
-    await redisProxy.bitOp('OR', weekDestKey, weekSrcKeys);
-    const weekly_uv_bitmap = await redisProxy.bitCount(weekDestKey);
-
-    // 3. Tính Độc giả quay lại & Retention bằng BITOP AND
-    const yesterday = getYesterdayDateStr(targetDate);
-    const retentionDestKey = `stats:uv:retention_sync:${targetDate}`;
-    await redisProxy.bitOp('AND', retentionDestKey, [`stats:uv:bitmap:${yesterday}`, `stats:uv:bitmap:${targetDate}`]);
-    const retention_users = await redisProxy.bitCount(retentionDestKey);
-    const yesterday_uv = await redisProxy.bitCount(`stats:uv:bitmap:${yesterday}`);
-    const retention_rate = yesterday_uv > 0 ? ((retention_users / yesterday_uv) * 100).toFixed(1) + '%' : '0.0%';
-
-    // 4. Kích thước bộ nhớ Bitmap
-    const bitmap_memory_bytes = await redisProxy.strLen(`stats:uv:bitmap:${targetDate}`);
-
-    // 5. Bảng xếp hạng Trending
-    const rawTrending = await redisProxy.zRangeWithScores(`posts:trending:${targetDate}`, 0, -1, { REV: true });
-    const allPosts = await Post.find({}, 'id title').lean();
-    const top_trending = rawTrending.map(item => {
-      const found = allPosts.find(p => p.id === item.value) || INITIAL_POSTS.find(p => p.id === item.value);
-      return {
-        postId: item.value,
-        title: found ? found.title : item.value,
-        score: item.score
-      };
-    });
-
-    const updatedRecord = await DailyStat.findOneAndUpdate(
-      { date: targetDate },
-      {
-        total_pv,
-        uv_exact_bitmap,
-        weekly_uv_bitmap,
-        retention_users,
-        retention_rate,
-        bitmap_memory_bytes,
-        uv_approx_hll,
-        top_trending,
-        synced_at: new Date()
-      },
-      {
-        upsert: true,
-        new: true,
-        setDefaultsOnInsert: true
-      }
-    );
-
-    console.log(`✓ [Cron/Sync] Đã chốt thành công ngày ${targetDate} vào MongoDB Database "ictu_analytics_db"! (UV Ngày: ${uv_exact_bitmap}, UV Tuần OR: ${weekly_uv_bitmap}, Retention: ${retention_rate})`);
-    return updatedRecord;
-  } catch (error) {
-    console.error(`✗ [Cron/Sync] Lỗi khi đồng bộ ngày ${targetDate}:`, error);
-    throw error;
-  }
+function sleep(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
 }
 
-// Cài đặt Cron Job tự động chạy lúc 23:59 mỗi ngày
-cron.schedule('59 23 * * *', async () => {
-  const today = getTodayDateStr();
-  console.log(`[Node-Cron] Kích hoạt tiến trình đồng bộ cuối ngày (${today}) lúc 23:59...`);
-  try {
-    await syncStatsToMongo(today);
-  } catch (err) {
-    console.error('[Node-Cron] Lỗi khi chạy cron job:', err.message);
+/**
+ * Đồng bộ dữ liệu thống kê từ Redis chốt vào MongoDB DailyStat (Upsert)
+ * - Bắt buộc kiểm tra kết nối Redis trước khi đọc (không dùng fallbackMemory).
+ * - Thử lại tối đa 3 lần nếu đọc Redis hoặc ghi MongoDB gặp lỗi tạm thời.
+ */
+async function syncStatsToMongo(targetDate = getTodayDateStr(), options = {}) {
+  const redis = options.redisClient || redisClient;
+  const checkRedisReady = options.checkRedisReady || (() => isRedisAvailable(redis));
+  const checkMongoReady = options.checkMongoReady || isMongoAvailable;
+  const PostModel = options.Post || Post;
+  const DailyStatModel = options.DailyStat || DailyStat;
+  const maxAttempts = options.maxAttempts || MAX_SYNC_RETRIES;
+  const retryDelayMs = typeof options.retryDelayMs === 'number' ? options.retryDelayMs : SYNC_RETRY_DELAY_MS;
+
+  // Kiểm tra kết nối Redis trước khi bắt đầu — tuyệt đối không dùng fallbackMemory để ghi vào MongoDB
+  if (!checkRedisReady()) {
+    const disconnectErr = new Error('Redis đang mất kết nối — dừng đồng bộ để tránh ghi đè dữ liệu 0 từ bộ nhớ tạm lên MongoDB.');
+    disconnectErr.code = 'REDIS_DISCONNECTED';
+    console.error(`✗ [Cron/Sync] [${targetDate}] Bị hủy: ${disconnectErr.message}`);
+    throw disconnectErr;
   }
-});
+
+  console.log(`[Cron/Sync] [${VIETNAM_TIMEZONE}] Bắt đầu đồng bộ dữ liệu ngày ${targetDate} vào MongoDB...`);
+  let lastError = null;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    let currentStep = 'Kiểm tra kết nối & đọc dữ liệu Redis';
+    try {
+      if (!checkRedisReady()) {
+        const lostErr = new Error('Redis mất kết nối trong quá trình đồng bộ.');
+        lostErr.code = 'REDIS_DISCONNECTED';
+        throw lostErr;
+      }
+
+      const pingRes = await redis.ping();
+      if (pingRes !== 'PONG') {
+        throw new Error(`Redis PING phản hồi không hợp lệ: ${pingRes}`);
+      }
+
+      const pvStr = await redis.get(`stats:pv:daily:${targetDate}`);
+      const total_pv = pvStr ? parseInt(pvStr, 10) : 0;
+
+      // 1. Số liệu UV cơ bản từ Redis (thực sự là 0 nếu Redis sống và chưa có key)
+      const uv_exact_bitmap = await redis.bitCount(`stats:uv:bitmap:${targetDate}`);
+      const uv_approx_hll = await redis.pfCount(`stats:uv:hll:${targetDate}`);
+
+      // 2. Tính UV Hợp Tuần bằng BITOP OR
+      const last7Days = getLast7DaysDateStrs(targetDate);
+      const weekDestKey = `stats:uv:bitmap:week_sync:${targetDate}`;
+      const weekSrcKeys = last7Days.map(d => `stats:uv:bitmap:${d}`);
+      await redis.bitOp('OR', weekDestKey, weekSrcKeys);
+      const weekly_uv_bitmap = await redis.bitCount(weekDestKey);
+
+      // 3. Tính Độc giả quay lại & Retention bằng BITOP AND
+      const yesterday = getYesterdayDateStr(targetDate);
+      const retentionDestKey = `stats:uv:retention_sync:${targetDate}`;
+      await redis.bitOp('AND', retentionDestKey, [`stats:uv:bitmap:${yesterday}`, `stats:uv:bitmap:${targetDate}`]);
+      const retention_users = await redis.bitCount(retentionDestKey);
+      const yesterday_uv = await redis.bitCount(`stats:uv:bitmap:${yesterday}`);
+      const retention_rate = yesterday_uv > 0 ? ((retention_users / yesterday_uv) * 100).toFixed(1) + '%' : '0.0%';
+
+      // 4. Kích thước bộ nhớ Bitmap
+      const bitmap_memory_bytes = await redis.strLen(`stats:uv:bitmap:${targetDate}`);
+
+      // 5. Bảng xếp hạng Trending
+      const rawTrending = await redis.zRangeWithScores(`posts:trending:${targetDate}`, 0, -1, { REV: true });
+
+      // Bước ghi MongoDB
+      currentStep = 'Kiểm tra kết nối & ghi dữ liệu MongoDB';
+      if (!checkMongoReady()) {
+        throw new Error('MongoDB hiện đang mất kết nối hoặc chưa sẵn sàng.');
+      }
+
+      const allPosts = await PostModel.find({}, 'id title').lean();
+      const top_trending = rawTrending.map(item => {
+        const found = allPosts.find(p => p.id === item.value) || INITIAL_POSTS.find(p => p.id === item.value);
+        return {
+          postId: item.value,
+          title: found ? found.title : item.value,
+          score: item.score
+        };
+      });
+
+      const updatedRecord = await DailyStatModel.findOneAndUpdate(
+        { date: targetDate },
+        {
+          total_pv,
+          uv_exact_bitmap,
+          weekly_uv_bitmap,
+          retention_users,
+          retention_rate,
+          bitmap_memory_bytes,
+          uv_approx_hll,
+          top_trending,
+          synced_at: new Date()
+        },
+        {
+          upsert: true,
+          new: true,
+          setDefaultsOnInsert: true
+        }
+      );
+
+      if (!updatedRecord) {
+        throw new Error('MongoDB không trả về bản ghi sau thao tác upsert.');
+      }
+
+      console.log(`✓ [Cron/Sync] Thành công ở lần thử ${attempt}/${maxAttempts} cho ngày ${targetDate} (PV: ${total_pv}, UV Bitmap: ${uv_exact_bitmap}, UV Tuần OR: ${weekly_uv_bitmap}, Retention: ${retention_rate}).`);
+      return updatedRecord;
+    } catch (error) {
+      lastError = error;
+      console.error(`✗ [Cron/Sync] Lần thử ${attempt}/${maxAttempts} thất bại ở bước [${currentStep}] (ngày ${targetDate}): ${error.message}`);
+      if (attempt < maxAttempts && retryDelayMs > 0) {
+        await sleep(retryDelayMs);
+      }
+    }
+  }
+
+  console.error(`✗ [Cron/Sync] ĐỒNG BỘ THẤT BẠI sau ${maxAttempts} lần thử cho ngày ${targetDate}. Dữ liệu Redis vẫn được giữ nguyên.`);
+  throw lastError;
+}
+
+// Khởi tạo Cron Job tự động chạy lúc 23:59 mỗi ngày theo múi giờ Việt Nam
+function startCronJob(options = {}) {
+  const scheduled = typeof options.scheduled === 'boolean' ? options.scheduled : true;
+  return cron.schedule(
+    CRON_SCHEDULE_EXPRESSION,
+    async () => {
+      const today = getTodayDateStr();
+      console.log(`[Node-Cron] [${VIETNAM_TIMEZONE}] Kích hoạt tiến trình đồng bộ cuối ngày (${today}) lúc 23:59...`);
+      try {
+        await syncStatsToMongo(today);
+      } catch (err) {
+        console.error(`[Node-Cron] Đồng bộ tự động ngày ${today} thất bại:`, err.message);
+      }
+    },
+    {
+      scheduled,
+      timezone: VIETNAM_TIMEZONE
+    }
+  );
+}
 
 // Kích hoạt đồng bộ thủ công từ giao diện
 app.post('/api/cron/trigger-sync', async (req, res) => {
   try {
-    const targetDate = req.body.date || getTodayDateStr();
+    const targetDate = (req.body && req.body.date) || getTodayDateStr();
     const result = await syncStatsToMongo(targetDate);
     res.json({
       success: true,
@@ -1101,21 +1231,192 @@ app.post('/api/cron/trigger-sync', async (req, res) => {
       data: result
     });
   } catch (error) {
-    res.status(500).json({
+    const statusCode = error.code === 'REDIS_DISCONNECTED' ? 503 : 500;
+    res.status(statusCode).json({
       success: false,
-      message: 'Lỗi khi kích hoạt đồng bộ sang MongoDB',
+      code: error.code || 'SYNC_FAILED',
+      message: error.code === 'REDIS_DISCONNECTED'
+        ? 'Redis đang mất kết nối — dừng đồng bộ để bảo vệ dữ liệu MongoDB'
+        : 'Đồng bộ sang MongoDB thất bại sau tối đa 3 lần thử',
       error: error.message
     });
   }
 });
 
-// Lấy lịch sử MongoDB DailyStat
+// Helper: Chuẩn hóa danh sách bài viết Trending / lượt xem ngày từ MongoDB hoặc Redis
+async function enrichDailyPostStats(items) {
+  let allPosts = INITIAL_POSTS;
+  if (isMongoAvailable()) {
+    try {
+      const dbPosts = await Post.find({}, 'id title category').lean();
+      if (dbPosts && dbPosts.length > 0) allPosts = dbPosts;
+    } catch (e) {
+      allPosts = INITIAL_POSTS;
+    }
+  }
+  const postMap = new Map(allPosts.map(p => [p.id, p]));
+  const initMap = new Map(INITIAL_POSTS.map(p => [p.id, p]));
+
+  return (items || [])
+    .map(item => {
+      const postId = item.postId || item.value;
+      const meta = postMap.get(postId) || initMap.get(postId);
+      return {
+        postId,
+        title: (meta && meta.title) || item.title || postId,
+        category: (meta && meta.category) || '',
+        score: Number(item.score || 0)
+      };
+    })
+    .sort((a, b) => b.score - a.score);
+}
+
+function buildDailyStatResponse({ date, today, source, stats, syncedAt }) {
+  const trendingList = stats.trendingList || [];
+  return {
+    success: true,
+    date,
+    today,
+    timezone: VIETNAM_TIMEZONE,
+    hasData: true,
+    source,
+    data: {
+      date,
+      total_pv: Number(stats.total_pv || 0),
+      uv_exact_bitmap: Number(stats.uv_exact_bitmap || 0),
+      uv_approx_hll: Number(stats.uv_approx_hll || 0),
+      weekly_uv_bitmap: stats.weekly_uv_bitmap ?? null,
+      retention_users: stats.retention_users ?? null,
+      retention_rate: stats.retention_rate || null,
+      top_trending: trendingList,
+      post_views_daily: trendingList,
+      per_post_supported: trendingList.length > 0,
+      synced_at: syncedAt || null
+    }
+  };
+}
+
+// Lấy lịch sử MongoDB DailyStat (hỗ trợ lọc theo ?days=7|14|30 hoặc ?date=YYYY-MM-DD)
 app.get('/api/stats/history', async (req, res) => {
   try {
-    const history = await DailyStat.find().sort({ date: -1 }).limit(30);
-    res.json({
+    const rawDate = req.query.date;
+    const rawDays = req.query.days;
+
+    if ((rawDate === undefined || rawDate === '') && (rawDays === undefined || rawDays === '')) {
+      const history = await DailyStat.find().sort({ date: -1 }).limit(30);
+      return res.json({
+        success: true,
+        data: history
+      });
+    }
+
+    if (rawDays !== undefined && rawDays !== '') {
+      const parsedDays = Number(rawDays);
+      if (!Number.isInteger(parsedDays) || ![7, 14, 30].includes(parsedDays)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Khoảng thời gian lọc không hợp lệ (chỉ hỗ trợ 7, 14 hoặc 30 ngày)'
+        });
+      }
+
+      if (!isMongoAvailable()) {
+        return res.status(503).json({
+          success: false,
+          message: 'MongoDB hiện chưa sẵn sàng để truy vấn dữ liệu lịch sử'
+        });
+      }
+
+      const today = getTodayDateStr();
+      const startDate = shiftDateStr(today, -(parsedDays - 1));
+      const history = await DailyStat.find({
+        date: { $gte: startDate, $lte: today }
+      }).sort({ date: 1 }).lean();
+
+      return res.json({
+        success: true,
+        days: parsedDays,
+        startDate,
+        endDate: today,
+        timezone: VIETNAM_TIMEZONE,
+        count: history.length,
+        data: history
+      });
+    }
+
+    const targetDate = String(rawDate).trim();
+    if (!isValidDateStr(targetDate)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Định dạng ngày không hợp lệ (cần YYYY-MM-DD)'
+      });
+    }
+
+    const today = getTodayDateStr();
+    const mongoReady = isMongoAvailable();
+    const mongoDoc = mongoReady ? await DailyStat.findOne({ date: targetDate }).lean() : null;
+
+    // Với các ngày quá khứ đã chốt trong MongoDB, ưu tiên trả về bản ghi MongoDB để khớp tuyệt đối với lịch sử
+    if (targetDate !== today && mongoDoc) {
+      const trendingList = await enrichDailyPostStats(mongoDoc.top_trending || []);
+      return res.json(buildDailyStatResponse({
+        date: mongoDoc.date,
+        today,
+        source: 'mongodb',
+        stats: { ...mongoDoc, trendingList },
+        syncedAt: mongoDoc.synced_at
+      }));
+    }
+
+    // Kiểm tra dữ liệu theo ngày trên Redis (chỉ đọc, không làm thay đổi dữ liệu)
+    const pvStr = await redisProxy.get(`stats:pv:daily:${targetDate}`);
+    const uvBitmap = await redisProxy.bitCount(`stats:uv:bitmap:${targetDate}`);
+    const uvHll = await redisProxy.pfCount(`stats:uv:hll:${targetDate}`);
+    const rawTrending = await redisProxy.zRangeWithScores(`posts:trending:${targetDate}`, 0, -1, { REV: true });
+    const hasRedisData = pvStr !== null || uvBitmap > 0 || uvHll > 0 || rawTrending.length > 0;
+
+    if (hasRedisData) {
+      const trendingList = await enrichDailyPostStats(rawTrending);
+      return res.json(buildDailyStatResponse({
+        date: targetDate,
+        today,
+        source: 'redis',
+        stats: {
+          total_pv: pvStr ? parseInt(pvStr, 10) : 0,
+          uv_exact_bitmap: uvBitmap,
+          uv_approx_hll: uvHll,
+          trendingList
+        },
+        syncedAt: mongoDoc ? mongoDoc.synced_at : null
+      }));
+    }
+
+    if (mongoDoc) {
+      const trendingList = await enrichDailyPostStats(mongoDoc.top_trending || []);
+      return res.json(buildDailyStatResponse({
+        date: mongoDoc.date,
+        today,
+        source: 'mongodb',
+        stats: { ...mongoDoc, trendingList },
+        syncedAt: mongoDoc.synced_at
+      }));
+    }
+
+    if (!mongoReady) {
+      return res.status(503).json({
+        success: false,
+        message: 'MongoDB hiện chưa sẵn sàng để truy vấn dữ liệu lịch sử'
+      });
+    }
+
+    return res.json({
       success: true,
-      data: history
+      date: targetDate,
+      today,
+      timezone: VIETNAM_TIMEZONE,
+      hasData: false,
+      source: 'none',
+      message: `Chưa có dữ liệu thống kê cho ngày ${targetDate}`,
+      data: null
     });
   } catch (error) {
     console.error('Lỗi khi lấy lịch sử MongoDB:', error);
@@ -1126,7 +1427,7 @@ app.get('/api/stats/history', async (req, res) => {
 // Xóa sạch dữ liệu Redis hôm nay
 app.post('/api/stats/reset-redis-demo', async (req, res) => {
   try {
-    const date = req.body.date || getTodayDateStr();
+    const date = (req.body && req.body.date) || getTodayDateStr();
     await redisProxy.del(`stats:pv:daily:${date}`);
     await redisProxy.del(`stats:uv:bitmap:${date}`);
     await redisProxy.del(`stats:uv:hll:${date}`);
@@ -1149,11 +1450,43 @@ app.post('/api/stats/reset-redis-demo', async (req, res) => {
 // ==========================================================
 // 6. KHỞI CHẠY SERVER EXPRESS Ở CỔNG 3000
 // ==========================================================
-app.listen(PORT, () => {
-  console.log(`=======================================================`);
-  console.log(`🚀 Web Server đang chạy tại:      http://localhost:${PORT}`);
-  console.log(`   - Xem Trang Báo Tin Tức:      http://localhost:${PORT}`);
-  console.log(`   - Xem Trang Quản Trị Admin:   http://localhost:${PORT}/admin`);
-  console.log(`   - MongoDB Database:           ${MONGO_URI}`);
-  console.log(`=======================================================`);
-});
+function startServer() {
+  connectDatabases();
+  startCronJob();
+  return app.listen(PORT, () => {
+    console.log(`=======================================================`);
+    console.log(`🚀 Web Server đang chạy tại:      http://localhost:${PORT}`);
+    console.log(`   - Xem Trang Báo Tin Tức:      http://localhost:${PORT}`);
+    console.log(`   - Xem Trang Quản Trị Admin:   http://localhost:${PORT}/admin`);
+    console.log(`   - MongoDB Database:           ictu_analytics_db`);
+    console.log(`   - Cron Schedule:              ${CRON_SCHEDULE_EXPRESSION} (${VIETNAM_TIMEZONE})`);
+    console.log(`=======================================================`);
+  });
+}
+
+if (require.main === module) {
+  startServer();
+}
+
+module.exports = {
+  app,
+  Post,
+  DailyStat,
+  redisClient,
+  redisProxy,
+  isRedisAvailable,
+  isMongoAvailable,
+  buildSystemStatus,
+  syncStatsToMongo,
+  startCronJob,
+  startServer,
+  getTodayDateStr,
+  getYesterdayDateStr,
+  getLast7DaysDateStrs,
+  getWeekStr,
+  getMonthStr,
+  shiftDateStr,
+  isValidDateStr,
+  VIETNAM_TIMEZONE,
+  CRON_SCHEDULE_EXPRESSION
+};
