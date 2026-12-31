@@ -387,30 +387,55 @@
     }
 
     async function loadPosts() {
+      let fallbackLoaded = false;
+      const fallbackTimer = setTimeout(async () => {
+        if (allPosts.length > 0) return;
+        try {
+          const res = await fetch('./posts.json');
+          if (res.ok) {
+            const json = await res.json();
+            if (json && json.success && Array.isArray(json.data) && json.data.length > 0 && allPosts.length === 0) {
+              allPosts = json.data;
+              fallbackLoaded = true;
+              renderUI();
+            }
+          }
+        } catch (e) {
+          console.warn('Không thể tải ./posts.json:', e);
+        }
+      }, 2000);
+
+      // Ưu tiên lấy dữ liệu và số liệu lượt xem thực tế từ Backend API (MongoDB + Upstash Redis)
       try {
-        const res = await fetch('./posts.json');
-        if (res.ok) {
+        const res = await fetch(`${API_BASE_URL}/api/posts`);
+        if (res.ok && (res.headers.get('content-type') || '').includes('application/json')) {
           const json = await res.json();
           if (json && json.success && Array.isArray(json.data) && json.data.length > 0) {
+            clearTimeout(fallbackTimer);
             allPosts = json.data;
             renderUI();
             return;
           }
         }
       } catch (e) {
-        console.warn('Không thể tải ./posts.json:', e);
+        console.warn('Không thể kết nối Backend API /api/posts:', e);
       }
-      // Dự phòng nếu chạy cùng server backend
-      try {
-        const res2 = await fetch(`${API_BASE_URL}/api/posts`);
-        if (res2.ok && (res2.headers.get('content-type') || '').includes('application/json')) {
-          const json2 = await res2.json();
-          if (json2 && json2.success) {
-            allPosts = json2.data;
-            renderUI();
+
+      clearTimeout(fallbackTimer);
+      if (!fallbackLoaded && allPosts.length === 0) {
+        try {
+          const res2 = await fetch('./posts.json');
+          if (res2.ok) {
+            const json2 = await res2.json();
+            if (json2 && json2.success && Array.isArray(json2.data) && json2.data.length > 0) {
+              allPosts = json2.data;
+              renderUI();
+            }
           }
+        } catch (e) {
+          console.warn('Không thể tải ./posts.json:', e);
         }
-      } catch (e) {}
+      }
     }
 
     function matchCategory(cat1, cat2) {
@@ -579,14 +604,28 @@
     async function openArticle(id) {
       try {
         let p = allPosts.find(item => item.id === id);
-        if (!p) {
+        if (!p || !p.content) {
+          try {
+            const detailRes = await fetch(`${API_BASE_URL}/api/posts/${encodeURIComponent(id)}`);
+            if (detailRes.ok && (detailRes.headers.get('content-type') || '').includes('application/json')) {
+              const detailJson = await detailRes.json();
+              if (detailJson && detailJson.success && detailJson.data) {
+                p = p ? Object.assign(p, detailJson.data) : detailJson.data;
+              }
+            }
+          } catch (e) {}
+        }
+        if (!p || !p.content) {
           try {
             const res = await fetch('./posts.json');
             if (res.ok) {
               const json = await res.json();
               if (json && json.success && Array.isArray(json.data)) {
-                allPosts = json.data;
-                p = allPosts.find(item => item.id === id);
+                const fallbackPost = json.data.find(item => item.id === id);
+                if (fallbackPost) {
+                  p = p ? { ...fallbackPost, ...p, content: p.content || fallbackPost.content } : fallbackPost;
+                }
+                if (allPosts.length === 0) allPosts = json.data;
               }
             }
           } catch (e) {}
